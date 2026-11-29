@@ -1,0 +1,122 @@
+---
+# CSEC-380/480 Final - Part 3 - Vladislav Siz
+# Deploys Postgres + the Flask user registration app with Podman.
+# Both containers use host networking so the app reaches Postgres at 127.0.0.1:5432.
+
+- name: Play 1 - Postgres container, database, and schema
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - vars.yml
+  tasks:
+    - name: Pull the Postgres image
+      containers.podman.podman_image:
+        name: "{{ pg_image }}"
+        state: present
+
+    - name: Run the Postgres container
+      containers.podman.podman_container:
+        name: "{{ pg_container_name }}"
+        image: "{{ pg_image }}"
+        state: started
+        network: host
+        env:
+          POSTGRES_USER: "{{ db_user }}"
+          POSTGRES_PASSWORD: "{{ db_password }}"
+          POSTGRES_DB: "{{ db_name }}"
+          PGPORT: "{{ pg_port | string }}"
+
+    - name: Get Postgres container info
+      containers.podman.podman_container_info:
+        name: "{{ pg_container_name }}"
+      register: pg_info
+
+    - name: Confirm the Postgres container is running
+      ansible.builtin.assert:
+        that:
+          - pg_info.containers[0].State.Running
+        success_msg: "{{ pg_container_name }} is running"
+
+    - name: Wait for Postgres to accept connections
+      community.postgresql.postgresql_ping:
+        login_host: "{{ pg_host }}"
+        login_port: "{{ pg_port }}"
+        login_user: "{{ db_user }}"
+        login_password: "{{ db_password }}"
+        db: "{{ db_name }}"
+      register: pg_ping
+      until: pg_ping.is_available
+      retries: 15
+      delay: 2
+
+    - name: Ensure the users table exists
+      community.postgresql.postgresql_table:
+        login_host: "{{ pg_host }}"
+        login_port: "{{ pg_port }}"
+        login_user: "{{ db_user }}"
+        login_password: "{{ db_password }}"
+        db: "{{ db_name }}"
+        name: users
+        state: present
+        columns:
+          - id SERIAL PRIMARY KEY
+          - first_name VARCHAR(100) NOT NULL
+          - last_name VARCHAR(100) NOT NULL
+          - phone_number VARCHAR(30)
+          - email_address VARCHAR(255)
+          - department VARCHAR(100)
+
+- name: Play 2 - Build the Flask image from the Containerfile
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - vars.yml
+  tasks:
+    - name: Build the Flask app image
+      containers.podman.podman_image:
+        name: "{{ flask_image_name }}"
+        path: "{{ playbook_dir }}"
+        build:
+          file: "{{ playbook_dir }}/Containerfile"
+        force: true
+        state: build
+
+- name: Play 3 - Run the Flask container
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - vars.yml
+  tasks:
+    - name: Run the Flask app container
+      containers.podman.podman_container:
+        name: "{{ flask_container_name }}"
+        image: "{{ flask_image_name }}"
+        state: started
+        recreate: true
+        network: host
+
+    - name: Get Flask container info
+      containers.podman.podman_container_info:
+        name: "{{ flask_container_name }}"
+      register: flask_info
+
+    - name: Show Flask container status
+      ansible.builtin.debug:
+        msg: "{{ flask_container_name }} status: {{ flask_info.containers[0].State.Status }}"
+
+    - name: Check that the registration page responds
+      ansible.builtin.uri:
+        url: "http://{{ pg_host }}:{{ flask_port }}/"
+        status_code: 200
+        return_content: true
+      register: web_check
+      until: web_check.status == 200
+      retries: 10
+      delay: 2
+
+    - name: Show webpage check result
+      ansible.builtin.debug:
+        msg: "Flask app is up at http://localhost:{{ flask_port }} (HTTP {{ web_check.status }})"

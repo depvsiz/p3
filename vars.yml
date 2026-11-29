@@ -1,0 +1,11 @@
+---
+pg_container_name: siz_postgres
+pg_image: docker.io/library/postgres:16
+pg_host: 127.0.0.1
+pg_port: 5432
+db_name: flask_db
+db_user: vsiz
+db_password: csec380480
+flask_image_name: localhost/user_registration:latest
+flask_container_name: siz_app
+flask_port: 5000
